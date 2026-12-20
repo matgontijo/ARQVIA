@@ -1,7 +1,8 @@
-# Agente SDR WhatsApp — Clínica Lumya
+# Arqvia Agentes — MVP multi-cliente
 
-Agente que atende no WhatsApp da clínica: recebe a mensagem,
-qualifica, oferece horários e agenda.
+Plataforma de agentes no WhatsApp oficial de cada empresa: atende,
+qualifica, agenda e transfere para humano, com painel por cliente.
+Clínica Lumya é o cliente de exemplo semeado.
 **Nenhuma API externa está conectada ainda** — sem chave, sem custo.
 Sem as chaves no ambiente, tudo roda em modo mock.
 
@@ -10,9 +11,14 @@ Sem as chaves no ambiente, tudo roda em modo mock.
 ```
 agente-sdr/
 ├── app/
-│   ├── main.py         # FastAPI: webhook, /teste, contatos; carrega .env
-│   ├── conversa.py     # histórico, contatos (bot/humano), dedupe (SQLite)
-│   ├── crm.py          # leads (upsert), horários, agendamento, transferência
+│   ├── main.py         # FastAPI: webhook roteado, /teste; carrega .env
+│   ├── painel.py       # painel web: login, visão geral, conversas,
+│   │                   # agenda, configuração, admin
+│   ├── clientes.py     # configuração por cliente, persona, uso, auditoria
+│   ├── auth.py         # login com hash de senha e sessão
+│   ├── db.py           # schema SQLite multi-cliente + seed
+│   ├── conversa.py     # histórico/contatos isolados por cliente_id
+│   ├── crm.py          # leads, horários e agendamento por cliente
 │   ├── llm.py          # Model API da Meta + tool calling (mock sem chave)
 │   ├── voz.py          # ElevenLabs (mock sem chave), só p/ áudio recebido
 │   ├── whatsapp.py     # envio via Graph API (mock sem token)
@@ -29,7 +35,10 @@ agente-sdr/
 ## Rodar local
 
 Windows: dois cliques em `iniciar.bat`, depois
-**http://localhost:8000/docs** e teste pelo `POST /teste`.
+**http://localhost:8000/painel** — login demo `lumya/lumya123`
+(cliente) ou `admin/admin123` (admin). Troque as senhas no `.env`
+(`ADMIN_SENHA`, `LUMYA_SENHA`) antes de uso real; elas só valem na
+primeira criação do banco `arqvia.db`.
 
 Manual (PowerShell ou Linux/Mac):
 
@@ -46,10 +55,11 @@ pip install pytest
 python -m pytest tests/ -v
 ```
 
-Cobertura: verificação do webhook, assinatura válida/inválida,
-mensagem duplicada, payload de status, lead sem duplicar,
-agendamento ocupado recusado, modo humano sem resposta, áudio sem
-texto vazio, horários do mock e aviso de privacidade.
+Cobertura (36 testes): webhook e assinatura, dedupe, lead sem
+duplicar, agendamento com trava, modo humano, humanização, LGPD,
+isolamento entre clientes, roteamento por `phone_number_id`, login
+e painel só com dados do próprio cliente, limite de uso sem chamar
+o modelo, admin sem leitura de conversas e auditoria de suporte.
 
 Com curl:
 
@@ -75,9 +85,23 @@ Copie `.env.example` para `.env`. Sem valores = modo mock.
 | `WHATSAPP_VERIFY_TOKEN` | token de verificação do webhook |
 | `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID` | envio da resposta via Graph API; sem eles, modo mock (só loga) |
 | `WHATSAPP_APP_SECRET` | valida `X-Hub-Signature-256`; vazio = pula com aviso no log |
-| `MOCK_HORARIOS` | horários fictícios, separados por vírgula |
+| `MOCK_HORARIOS` | horários do cliente semeado, separados por vírgula |
+| `ADMIN_SENHA` / `LUMYA_SENHA` | senhas iniciais do painel (1ª criação do banco) |
+| `ARQVIA_DB` | caminho do SQLite (padrão `arqvia.db`) |
 
 ## Como funciona
+
+- **Multi-cliente**: tabela `clientes` (empresa, atendente, serviços,
+  horários, tom, `phone_number_id`, limite mensal, ativo). A persona é
+  gerada da configuração. O webhook roteia pelo `phone_number_id` do
+  payload; conversa, lead e agendamento sempre com `cliente_id`.
+- **Painel** (`/painel`): cliente vê só a empresa dele; admin cria,
+  ativa/desativa e ajusta limite, sem tela de conversas de cliente —
+  suporte registra em `auditoria` e mostra só contadores.
+- **Limite de uso**: contador mensal por cliente; ao atingir, o agente
+  avisa que a equipe continua e não chama o modelo (sem gasto de API).
+- **Cloudflare Tunnel**: túnel grátis apontando hostname público para
+  `localhost:8000`; webhook na Meta = `https://<hostname>/webhook`.
 
 - `POST /webhook` valida a assinatura, responde 200 na hora e
   processa em background: todas as mensagens do payload, ignorando

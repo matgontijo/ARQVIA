@@ -22,18 +22,24 @@ Modelo comercial: implantação + mensalidade por empresa.
   (evolução do motor atual).
 - **Transfere para humano** quando o caso pede: o bot para de responder
   e a conversa fica registrada para a equipe.
-- **Painel do cliente** (em construção): conversas, leads,
-  agendamentos e configuração do agente, com parede entre clientes —
-  cada empresa vê só os dados dela (LGPD).
+- **Painel do cliente**: login próprio, visão geral, conversas,
+  agenda e configuração do agente, com parede entre clientes —
+  cada empresa vê só os dados dela (LGPD). Admin gerencia clientes
+  e limites sem tela de leitura de conversas; suporte só com
+  registro em auditoria.
+- **Multi-cliente por configuração**: empresa, atendente, serviços,
+  horários, tom de voz e limite mensal por cliente; webhook roteia
+  pelo `phone_number_id` da Meta. Limite atingido = equipe continua,
+  sem chamar o modelo e sem gastar API.
 - **Segurança**: chaves só em variável de ambiente, assinatura do
   webhook validada, aviso de privacidade na primeira mensagem.
 
 ## Estado atual
 
-O motor do agente (`agente-sdr/`) já funcionou em teste real no
-WhatsApp (número de teste da Meta, 19/12/2026), com persona
-humanizada, agenda por tool calling, CRM em SQLite, transferência
-para humano e 29 testes automatizados.
+MVP multi-cliente funcionando em mock: motor que já rodou em teste
+real no WhatsApp (número de teste da Meta, 19/12/2026), agora com
+clientes por configuração (Clínica Lumya semeada como exemplo),
+painel com login, admin, limite de uso e 36 testes automatizados.
 
 ## Como rodar em mock (sem custo)
 
@@ -45,6 +51,8 @@ cd agente-sdr
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
+# http://localhost:8000/painel — login lumya/lumya123 (cliente) ou
+# admin/admin123 (admin); troque as senhas no .env antes de uso real
 # http://localhost:8000/docs — teste pelo POST /teste
 ```
 
@@ -66,7 +74,7 @@ Model API da Meta nem a Graph API do WhatsApp.
 ```
 ARQVIA/
 ├── agente-sdr/   # motor do agente (FastAPI) — ver agente-sdr/README.md
-│   ├── app/      # webhook, conversa, CRM, LLM, WhatsApp, voz
+│   ├── app/      # webhook, painel, clientes, auth, CRM, LLM, WhatsApp
 │   ├── prompts/  # persona e aviso de privacidade (editáveis)
 │   └── tests/    # pytest em mock
 └── docs/         # plano de produto e imagens do conceito/telas

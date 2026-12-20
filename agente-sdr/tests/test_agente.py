@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import json
 
-from app import conversa, crm
+from app import conversa, crm, db
 from tests.conftest import payload_mensagem
 
 
@@ -55,7 +55,7 @@ def test_lead_sem_duplicar():
     lead = crm.registrar_lead("5561911111111", objetivo="emagrecimento")
     assert lead["nome"] == "Maria"
     assert lead["objetivo"] == "emagrecimento"
-    conn = crm._conn()
+    conn = db.conn()
     total = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
     assert total == 1
 

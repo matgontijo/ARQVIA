@@ -13,15 +13,17 @@ import os
 import re
 from pathlib import Path
 
-from app import crm
+from app import clientes, crm
 
 PERSONA_PATH = Path(__file__).resolve().parent.parent / "prompts" / "lumya.md"
 
-RESPOSTA_MOCK = (
-    "Oi! Sou a Júlia, da Clínica Lumya. "
-    "(modo de teste, sem IA conectada) "
-    "Me conta: qual é o seu objetivo principal hoje?"
-)
+def _resposta_mock_padrao(cliente: dict) -> str:
+    return (
+        f"Oi! Sou a {cliente.get('nome_atendente', 'Júlia')}, "
+        f"da {cliente.get('empresa', 'empresa')}. "
+        "(modo de teste, sem IA conectada) "
+        "Me conta: qual é o seu objetivo principal hoje?"
+    )
 
 FERRAMENTAS = [
     {
@@ -102,7 +104,9 @@ REGRAS_AGENDAMENTO = """
 """
 
 
-def _persona() -> str:
+def _persona(cliente: dict | None = None) -> str:
+    if cliente:
+        return clientes.gerar_persona(cliente) + REGRAS_AGENDAMENTO
     return PERSONA_PATH.read_text(encoding="utf-8") + REGRAS_AGENDAMENTO
 
 
@@ -137,11 +141,11 @@ def _resposta_sem_confirmacao(horarios_livres: list[str], falhou: bool) -> str:
     )
 
 
-def _executar_ferramenta(nome: str, args: dict, telefone: str):
+def _executar_ferramenta(nome: str, args: dict, telefone: str, cliente_id: int = 1):
     if nome == "consultar_horarios":
-        return {"horarios_livres": crm.consultar_horarios()}
+        return {"horarios_livres": crm.consultar_horarios(cliente_id)}
     if nome == "agendar":
-        return crm.agendar(telefone, args.get("horario", ""))
+        return crm.agendar(telefone, args.get("horario", ""), cliente_id)
     if nome == "registrar_lead":
         return crm.registrar_lead(
             telefone,
@@ -149,20 +153,22 @@ def _executar_ferramenta(nome: str, args: dict, telefone: str):
             objetivo=args.get("objetivo"),
             ja_fez_avaliacao=args.get("ja_fez_avaliacao"),
             preferencia_horario=args.get("preferencia_horario"),
+            cliente_id=cliente_id,
         )
     if nome == "transferir_humano":
-        return crm.transferir_humano(telefone, args.get("motivo", ""))
+        return crm.transferir_humano(telefone, args.get("motivo", ""), cliente_id)
     return {"erro": f"ferramenta desconhecida: {nome}"}
 
 
-def _responder_mock(historico: list[dict], nome: str = "") -> str:
+def _responder_mock(historico: list[dict], nome: str = "", cliente: dict | None = None) -> str:
+    cliente = cliente or clientes.padrao()
     ultimo = ""
     for m in reversed(historico):
         if m["papel"] == "usuario":
             ultimo = m["texto"].lower()
             break
     if "horário" in ultimo or "horario" in ultimo or "agendar" in ultimo:
-        horarios = crm.consultar_horarios()
+        horarios = crm.consultar_horarios(cliente.get('id', 1))
         if not horarios:
             return (
                 "No momento não tenho horários livres. "
@@ -176,24 +182,27 @@ def _responder_mock(historico: list[dict], nome: str = "") -> str:
     primeiro_nome = (nome or "").strip().split(" ")[0]
     if primeiro_nome:
         return (
-            f"Oi, {primeiro_nome}! Sou a Júlia, da Clínica Lumya. "
+            f"Oi, {primeiro_nome}! Sou a {cliente.get('nome_atendente', 'Júlia')}, "
+            f"da {cliente.get('empresa', 'empresa')}. "
             "(modo de teste, sem IA conectada) "
             "Me conta: qual é o seu objetivo principal hoje?"
         )
-    return RESPOSTA_MOCK
+    return _resposta_mock_padrao(cliente)
 
 
 async def responder(historico: list[dict], telefone: str = "",
-                    nome: str = "") -> str:
+                    nome: str = "", cliente: dict | None = None) -> str:
+    cliente = cliente or clientes.padrao()
+    cliente_id = cliente.get("id", 1)
     """Recebe o histórico [{papel, texto}] e devolve a resposta do agente."""
     chave = os.getenv("MODEL_API_KEY", "").strip()
     if not chave:
-        return _responder_mock(historico, nome)
+        return _responder_mock(historico, nome, cliente)
 
     # --- Caminho real (só executa com chave configurada) ---
     import httpx
 
-    sistema = _persona()
+    sistema = _persona(cliente)
     if nome.strip():
         sistema += (
             f"\n\n## Pessoa atendida\nO nome dela no WhatsApp é "
@@ -228,9 +237,9 @@ async def responder(historico: list[dict], telefone: str = "",
                 # Trava: confirmação só com sucesso de agendar neste
                 # turno ou agendamento já gravado para este telefone.
                 if _afirma_agendamento(conteudo) and not agendar_sucesso:
-                    if not crm.agendamento_do_telefone(telefone):
+                    if not crm.agendamento_do_telefone(telefone, cliente_id):
                         return _resposta_sem_confirmacao(
-                            crm.consultar_horarios(), agendar_falhou
+                            crm.consultar_horarios(cliente_id), agendar_falhou
                         )
                 return conteudo
             mensagens.append(mensagem)
@@ -243,7 +252,7 @@ async def responder(historico: list[dict], telefone: str = "",
                     args = {}
                 if nome == "agendar":
                     horario = args.get("horario", "")
-                    livres_agora = crm.consultar_horarios()
+                    livres_agora = crm.consultar_horarios(cliente_id)
                     if horario not in livres_agora:
                         # Não chama agendar nem confirma: horário fora
                         # da lista livre atual.
@@ -259,9 +268,9 @@ async def responder(historico: list[dict], telefone: str = "",
                             "Ofereça os horarios_livres ao paciente.",
                         }
                     else:
-                        resultado = _executar_ferramenta(nome, args, telefone)
+                        resultado = _executar_ferramenta(nome, args, telefone, cliente_id)
                 else:
-                    resultado = _executar_ferramenta(nome, args, telefone)
+                    resultado = _executar_ferramenta(nome, args, telefone, cliente_id)
                 if isinstance(resultado, dict):
                     if isinstance(resultado.get("horarios_livres"), list):
                         horarios_livres = resultado["horarios_livres"]

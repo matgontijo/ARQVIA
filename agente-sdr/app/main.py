@@ -1,4 +1,4 @@
-"""Agente SDR de WhatsApp — Clínica Lumya.
+"""Arqvia Agentes — plataforma multi-cliente de agentes no WhatsApp.
 
 Rodar local:
     uvicorn app.main:app --reload --port 8000
@@ -27,11 +27,12 @@ from fastapi import BackgroundTasks, FastAPI, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from app import conversa, crm, llm, transcricao, voz, whatsapp
+from app import clientes, conversa, crm, llm, painel, transcricao, voz, whatsapp
 
-logger = logging.getLogger("agente-sdr")
+logger = logging.getLogger("arqvia-agentes")
 
-app = FastAPI(title="Agente SDR — Clínica Lumya")
+app = FastAPI(title="Arqvia Agentes")
+app.include_router(painel.router)
 
 AVISO_PATH = Path(__file__).resolve().parent.parent / "prompts" / "aviso_privacidade.md"
 
@@ -63,25 +64,50 @@ def verificar_webhook(
 
 async def _processar(telefone: str, texto: str, tipo: str = "text",
                      enviar: bool = True, nome: str = "",
-                     mensagem_id: str = "") -> str | None:
-    """Processa uma mensagem. Devolve a resposta, ou None se não responde."""
-    primeira = not conversa.ja_conversou(telefone)
-    conversa.garantir_contato(telefone)
+                     mensagem_id: str = "",
+                     cliente: dict | None = None) -> str | None:
+    """Processa uma mensagem do cliente certo. None = não responde."""
+    cliente = cliente or clientes.padrao()
+    cliente_id = cliente.get("id", 1)
+    primeira = not conversa.ja_conversou(telefone, cliente_id)
+    conversa.garantir_contato(telefone, cliente_id)
     if nome:
-        conversa.guardar_nome(telefone, nome)
-    conversa.registrar(telefone, "usuario", texto)
+        conversa.guardar_nome(telefone, nome, cliente_id)
+    conversa.registrar(telefone, "usuario", texto, cliente_id)
 
-    if conversa.modo_contato(telefone) == "humano":
+    if conversa.modo_contato(telefone, cliente_id) == "humano":
         return None  # grava a mensagem e não responde
 
-    historico = conversa.historico(telefone)
+    if not cliente.get("ativo", 1):
+        return None  # agente desativado pelo admin/cliente
+
+    if not clientes.dentro_do_limite(cliente):
+        # Limite mensal atingido: não chama o modelo, não gasta API.
+        resposta = ("Recebi sua mensagem. Nossa equipe continua o "
+                    "atendimento por aqui em instantes.")
+        clientes.auditar(None, cliente_id, "limite_mensal_atingido",
+                         f"telefone={telefone}")
+        conversa.registrar(telefone, "assistente", resposta, cliente_id)
+        if enviar:
+            try:
+                await whatsapp.enviar_resposta_humanizada(
+                    telefone, resposta, mensagem_id,
+                    phone_number_id=cliente.get("phone_number_id", ""))
+            except Exception:
+                logger.exception("falha ao enviar resposta para %s", telefone)
+        return resposta
+    clientes.registrar_uso(cliente_id)
+
+    historico = conversa.historico(telefone, cliente_id=cliente_id)
     resposta = await llm.responder(
-        historico, telefone, nome=nome or conversa.nome_contato(telefone))
+        historico, telefone,
+        nome=nome or conversa.nome_contato(telefone, cliente_id),
+        cliente=cliente)
     if primeira:
         aviso = _aviso_privacidade()
         if aviso:
             resposta = f"{resposta}\n\n{aviso}"
-    conversa.registrar(telefone, "assistente", resposta)
+    conversa.registrar(telefone, "assistente", resposta, cliente_id)
 
     if tipo == "audio":
         _ = await voz.gerar_audio(resposta)  # mock devolve None
@@ -89,7 +115,8 @@ async def _processar(telefone: str, texto: str, tipo: str = "text",
     if enviar:
         try:
             await whatsapp.enviar_resposta_humanizada(
-                telefone, resposta, mensagem_id)
+                telefone, resposta, mensagem_id,
+                phone_number_id=cliente.get("phone_number_id", ""))
         except Exception:
             logger.exception("falha ao enviar resposta para %s", telefone)
     return resposta
@@ -100,6 +127,14 @@ async def _processar_payload(payload: dict) -> None:
     for entry in payload.get("entry", []) or []:
         for change in entry.get("changes", []) or []:
             valor = change.get("value", {}) or {}
+            phone_number_id = (valor.get("metadata") or {}).get(
+                "phone_number_id", "")
+            cliente = clientes.por_phone_number_id(phone_number_id)
+            if cliente is None:
+                logger.warning(
+                    "phone_number_id sem cliente cadastrado: %s",
+                    phone_number_id)
+                continue
             # Nome do perfil do WhatsApp, por telefone (wa_id).
             nomes = {}
             for contato in valor.get("contacts", []) or []:
@@ -122,7 +157,8 @@ async def _processar_payload(payload: dict) -> None:
                     continue
                 await _processar(telefone, texto, tipo,
                                  nome=nomes.get(telefone, ""),
-                                 mensagem_id=mensagem_id)
+                                 mensagem_id=mensagem_id,
+                                 cliente=cliente)
 
 
 def _assinatura_valida(corpo: bytes, assinatura: str) -> bool:
@@ -155,13 +191,17 @@ async def receber_mensagem(request: Request, background: BackgroundTasks):
 class MensagemTeste(BaseModel):
     telefone: str = "5561999999999"
     texto: str = "Oi, quero saber sobre emagrecimento"
+    cliente_id: int = 1
 
 
 @app.post("/teste")
 async def teste(msg: MensagemTeste):
     """Simula uma conversa sem WhatsApp: útil para testar persona e fluxo."""
-    resposta = await _processar(msg.telefone, msg.texto, enviar=False)
-    return {"resposta": resposta, "horarios": crm.consultar_horarios()}
+    cliente = clientes.obter(msg.cliente_id) or clientes.padrao()
+    resposta = await _processar(msg.telefone, msg.texto, enviar=False,
+                                cliente=cliente)
+    return {"resposta": resposta,
+            "horarios": crm.consultar_horarios(cliente.get("id", 1))}
 
 
 @app.get("/contatos")

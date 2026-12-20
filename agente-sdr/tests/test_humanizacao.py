@@ -40,7 +40,7 @@ def test_envio_humanizado_sem_dormir_de_verdade(monkeypatch):
     async def dormir(segundos):
         esperas.append(segundos)
 
-    async def enviar_falso(telefone, texto):
+    async def enviar_falso(telefone, texto, phone_number_id=""):
         enviadas.append(texto)
 
     monkeypatch.setattr(whatsapp, "enviar_texto", enviar_falso)
@@ -66,7 +66,7 @@ def test_nome_do_perfil_aproveitado(cliente, monkeypatch):
     capturado = {}
     responder_original = llm.responder
 
-    async def responder_espiando(historico, telefone="", nome=""):
+    async def responder_espiando(historico, telefone="", nome="", cliente=None):
         capturado["nome"] = nome
         return await responder_original(historico, telefone, nome=nome)
 

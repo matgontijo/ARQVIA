@@ -28,10 +28,11 @@ def normalizar_telefone(telefone: str) -> str:
     return digitos or telefone
 
 
-async def enviar_texto(telefone: str, texto: str) -> dict | None:
+async def enviar_texto(telefone: str, texto: str, phone_number_id: str = "") -> dict | None:
     """Envia texto para o telefone. Mock devolve None."""
     token = os.getenv("WHATSAPP_TOKEN", "").strip()
-    phone_number_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    phone_number_id = (phone_number_id or os.getenv(
+        "WHATSAPP_PHONE_NUMBER_ID", "")).strip()
     destino = normalizar_telefone(telefone)
     if not token or not phone_number_id:
         logger.info("mock WhatsApp -> %s: %s", destino, texto)
@@ -116,14 +117,15 @@ def calcular_espera(texto: str) -> float:
     return max(minima, min(maxima, len(texto or "") * por_caractere))
 
 
-async def marcar_digitando(telefone: str, mensagem_id: str = "") -> dict | None:
+async def marcar_digitando(telefone: str, mensagem_id: str = "", phone_number_id: str = "") -> dict | None:
     """Marca a mensagem como lida e mostra 'digitando...' (Graph API).
 
     Sem token/id ou sem mensagem_id, mock: só loga, sem rede.
     Falha aqui nunca derruba o envio da resposta.
     """
     token = os.getenv("WHATSAPP_TOKEN", "").strip()
-    phone_number_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    phone_number_id = (phone_number_id or os.getenv(
+        "WHATSAPP_PHONE_NUMBER_ID", "")).strip()
     if not token or not phone_number_id or not mensagem_id:
         logger.info("mock digitando -> %s", normalizar_telefone(telefone))
         return None
@@ -154,15 +156,16 @@ async def marcar_digitando(telefone: str, mensagem_id: str = "") -> dict | None:
 
 async def enviar_resposta_humanizada(telefone: str, texto: str,
                                      mensagem_id: str = "",
-                                     dormir=asyncio.sleep) -> list[str]:
+                                     dormir=asyncio.sleep,
+                                     phone_number_id: str = "") -> list[str]:
     """Envia como pessoa: digitando, espera curta e mensagens quebradas."""
     partes = dividir_mensagens(texto)
     for i, parte in enumerate(partes):
-        await marcar_digitando(telefone, mensagem_id)
+        await marcar_digitando(telefone, mensagem_id, phone_number_id)
         espera = calcular_espera(parte)
         if espera > 0:
             await dormir(espera)
-        await enviar_texto(telefone, parte)
+        await enviar_texto(telefone, parte, phone_number_id)
         if i < len(partes) - 1:
             pausa = _env_float("HUMANIZAR_PAUSA_ENTRE_MENSAGENS", 0.8)
             if os.getenv("HUMANIZAR_ESPERA", "").strip() == "0":
